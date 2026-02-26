@@ -86,9 +86,6 @@ export function ChatShell() {
             Agentic AI for planning and optimizing your trips.
           </p>
         </div>
-        <span className="rounded-full border border-slate-800 bg-slate-900/60 px-3 py-1 text-[11px] text-slate-300">
-          Live Agent &middot; Stage 5
-        </span>
       </header>
 
       <div className="grid flex-1 gap-4 md:grid-cols-[minmax(0,_2.2fr)_minmax(0,_1fr)]">

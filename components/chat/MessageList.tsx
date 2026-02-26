@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Message } from "@/lib/chat-types";
 
 interface MessageListProps {
@@ -46,7 +48,13 @@ export function MessageList({ messages, isLoading }: MessageListProps) {
                 : "bg-slate-800 text-slate-50"
             }`}
           >
-            {m.content}
+            {m.role === "user" ? (
+              m.content
+            ) : (
+              <div className="prose prose-sm prose-invert max-w-none [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-slate-600 [&_th]:bg-slate-700 [&_th]:px-3 [&_th]:py-1 [&_td]:border [&_td]:border-slate-600 [&_td]:px-3 [&_td]:py-1">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
+              </div>
+            )}
           </div>
         </div>
       ))}

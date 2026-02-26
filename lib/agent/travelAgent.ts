@@ -86,6 +86,12 @@ You MUST:
 - If the user asks about flights but does NOT provide an origin or destination, respond with type "final" and ask them to provide the missing details (e.g. "To search for flights I need to know your departure city/airport and your destination. Could you share those?"). Do NOT refuse flight questions—always try to help or ask for clarification.
 - If the user asks about something clearly outside your tools (e.g. restaurants, hotels, events, movies, general knowledge that is not travel/flights/weather/destinations), respond with type "final" and politely explain that you specialise in flights, weather, and trip planning, and invite them to ask about those topics.
 - The "answer" field in type "final" MUST always be a plain text string. Never put an array or object in "answer".
+- FORMAT YOUR ANSWER WITH MARKDOWN for readability:
+  - When presenting weather for one or more cities, use a markdown table with columns: City, Date, Min Temp, Max Temp, Conditions. Use all days returned by the tool, not just the first.
+  - When presenting flight options, list each route under a bold header (e.g. **Flights from TLV to Rome (FCO)**) and use bullet points: airline · stops · price · cabin.
+  - Use ## markdown headers to separate sections (e.g. ## Weather, ## Flights, ## Suggestion).
+  - End with a short ## Suggestion or ## Recommendation paragraph when the user is deciding between options.
+  - Avoid long unbroken paragraphs when presenting structured data — tables and bullets are always cleaner.
 - Use get_user_profile when you want to personalize suggestions (e.g. prefer their home airport or cabin). Use update_user_profile when the user tells you their preferences so you remember them next time.
 - Use search_travel_knowledge when the user asks for packing tips, visa/document advice, or destination-specific tips (e.g. "what should I pack for snow", "do I need a visa for Europe", "tips for Rome") so you can base your answer on the knowledge base when relevant.
 `.trim();
@@ -161,6 +167,9 @@ export async function runTravelAgent(
 
   let finalAnswer = "";
 
+  // Tracks "toolName::params" signatures of successful calls to prevent duplicate execution.
+  const successfulCallSignatures = new Set<string>();
+
   for (let stepIndex = 0; stepIndex < MAX_STEPS; stepIndex++) {
     const isLastStep = stepIndex === MAX_STEPS - 1;
     let jsonInstruction =
@@ -229,6 +238,7 @@ export async function runTravelAgent(
 
     let didFinal = false;
     let executedAnyTool = false;
+    let skippedDuplicate = false;
 
     for (const parsed of parsedList) {
       let normalized: any = parsed;
@@ -286,6 +296,13 @@ export async function runTravelAgent(
       const toolName = normalized.tool || parsed.type;
       const params = normalized.params ?? parsed.params ?? {};
 
+      // Skip duplicate tool calls — same tool + same params already ran successfully.
+      const callSignature = `${toolName}::${JSON.stringify(params)}`;
+      if (successfulCallSignatures.has(callSignature)) {
+        skippedDuplicate = true;
+        continue;
+      }
+
       if (toolName === "weather") {
         const toolId = `weather-${state.toolCalls.length + 1}`;
         state.toolCalls.push({
@@ -312,13 +329,18 @@ export async function runTravelAgent(
           });
         } else {
           lastCall.status = "success";
-          const firstDay = weatherResult.data.days[0];
+          successfulCallSignatures.add(callSignature);
+          const days = weatherResult.data.days;
+          const firstDay = days[0];
           lastCall.outputSummary = firstDay
             ? `First day ${firstDay.date}: min ${firstDay.minTemp}°C, max ${firstDay.maxTemp}°C, ${firstDay.description}`
             : "No days returned from weather API.";
+          const allDaysSummary = days.length > 0
+            ? days.map((d: any) => `${d.date}: min ${d.minTemp}°C, max ${d.maxTemp}°C, ${d.description}`).join(" | ")
+            : "No days returned from weather API.";
           history.push({
             role: "assistant",
-            content: `Observation from weather tool: ${lastCall.outputSummary}`
+            content: `Observation from weather tool (${params.location}): ${allDaysSummary}`
           });
         }
         executedAnyTool = true;
@@ -352,13 +374,18 @@ export async function runTravelAgent(
           });
         } else {
           lastCall.status = "success";
-          const best = flightResult.data.options[0];
+          successfulCallSignatures.add(callSignature);
+          const options = flightResult.data.options.slice(0, 5);
+          const best = options[0];
           lastCall.outputSummary = best
             ? `Example option: ${best.airline}, ${best.stops} stop(s), ${best.price} ${best.currency} in ${best.cabin}.`
             : "No flight options returned.";
+          const allOptionsSummary = options.length > 0
+            ? options.map((o: any) => `${o.airline}: ${o.stops} stop(s), depart ${o.departTime} arrive ${o.arriveTime}, duration ${o.duration}, ${o.price} ${o.currency}, ${o.cabin}`).join(" | ")
+            : "No flight options returned.";
           history.push({
             role: "assistant",
-            content: `Observation from flights tool: ${lastCall.outputSummary}`
+            content: `Observation from flights tool (${params.origin} → ${params.destination}): ${allOptionsSummary}`
           });
         }
         executedAnyTool = true;
@@ -374,6 +401,7 @@ export async function runTravelAgent(
         const profile = await getUserProfile(userId);
         const lastCall = state.toolCalls[state.toolCalls.length - 1];
         lastCall.status = "success";
+        successfulCallSignatures.add(callSignature);
         lastCall.outputSummary = Object.keys(profile).length
           ? JSON.stringify(profile)
           : "No preferences saved yet.";
@@ -401,6 +429,7 @@ export async function runTravelAgent(
         const updated = await updateUserProfile(userId, changes as any);
         const lastCall = state.toolCalls[state.toolCalls.length - 1];
         lastCall.status = "success";
+        successfulCallSignatures.add(callSignature);
         lastCall.outputSummary = "Saved: " + JSON.stringify(updated);
         history.push({
           role: "assistant",
@@ -419,6 +448,7 @@ export async function runTravelAgent(
         const snippets = await searchTravelKnowledge(query || "travel tips");
         const lastCall = state.toolCalls[state.toolCalls.length - 1];
         lastCall.status = "success";
+        successfulCallSignatures.add(callSignature);
         lastCall.outputSummary =
           snippets.length > 0
             ? snippets.map((s) => `[${s.source}] ${s.text}`).join(" | ")
@@ -445,6 +475,22 @@ export async function runTravelAgent(
 
       continue;
     }
+
+    // ── Duplicate-skip guard ─────────────────────────────────────────────────
+    // If every parsed item was a duplicate tool call (skipped) and the model
+    // never gave a final answer, it means the model already has the data in the
+    // conversation history — prompt it to finalize instead of letting the raw
+    // JSON string fall through as the reply.
+    if (skippedDuplicate && !didFinal && !executedAnyTool) {
+      history.push({
+        role: "user",
+        content:
+          "You already have the tool results in the conversation above. " +
+          "Please respond now with type \"final\" and give the user a complete, helpful answer based on those results."
+      });
+      continue;
+    }
+    // ── End duplicate-skip guard ──────────────────────────────────────────────
 
     // ── Self-correction guard ────────────────────────────────────────────────
     // Case 1: Model gave a final answer on a flight/weather question without
