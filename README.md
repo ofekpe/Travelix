@@ -27,7 +27,7 @@ Travelix is a full-stack AI travel assistant built with **Next.js**, **React**, 
 ### 1. Clone and install dependencies
 
 ```bash
-git clone <your-repo-url>
+git clone git@github.com:ofekpe/Travelix.git
 cd travelix
 npm install
 ```
